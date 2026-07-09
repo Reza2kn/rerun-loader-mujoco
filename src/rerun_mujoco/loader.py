@@ -21,6 +21,7 @@ import rerun as rr
 
 _GEOM = mujoco.mjtGeom
 _OBJ = mujoco.mjtObj
+_NO_ID = -1
 
 
 def quat_wxyz_to_xyzw(quat: Any) -> np.ndarray:
@@ -67,6 +68,19 @@ class MjcfLogger:
         rgba = self.model.mat_rgba[matid] if matid >= 0 else self.model.geom_rgba[g]
         return np.asarray(rgba, dtype=float)
 
+    def _geom_texture_id(self, g: int) -> int:
+        """Return the material's RGB/RGBA texture id, or -1 if the geom is untextured."""
+        matid = int(self.model.geom_matid[g])
+        if matid < 0:
+            return _NO_ID
+
+        roles = (mujoco.mjtTextureRole.mjTEXROLE_RGB, mujoco.mjtTextureRole.mjTEXROLE_RGBA)
+        for role in roles:
+            texid = int(self.model.mat_texid[matid, role])
+            if texid >= 0:
+                return texid
+        return _NO_ID
+
     # ---- static geometry ----------------------------------------------------
     def log_static(self, data: mujoco.MjData | None = None) -> None:
         """Log the model's meshes/shapes once (geometry is rigid per body).
@@ -109,7 +123,7 @@ class MjcfLogger:
         gtype = int(m.geom_type[g])
 
         if gtype == _GEOM.mjGEOM_MESH:
-            self._log_mesh(path, int(m.geom_dataid[g]), rgba)
+            self._log_mesh(path, int(m.geom_dataid[g]), rgba, self._geom_texture_id(g))
         elif gtype == _GEOM.mjGEOM_BOX:
             rr.log(
                 path,
@@ -152,21 +166,63 @@ class MjcfLogger:
             static=True,
         )
 
-    def _log_mesh(self, path: str, meshid: int, rgba: np.ndarray) -> None:
+    def _log_mesh(self, path: str, meshid: int, rgba: np.ndarray, texid: int = _NO_ID) -> None:
+        verts, faces, normals, texcoords = self._mesh_data(meshid)
+        kwargs: dict[str, Any] = {
+            "vertex_positions": verts,
+            "triangle_indices": faces,
+            "vertex_normals": normals,
+            "albedo_factor": rgba,
+        }
+        if texid >= 0 and texcoords is not None:
+            kwargs["albedo_texture"] = self._texture_data(texid)
+            kwargs["vertex_texcoords"] = texcoords
+        rr.log(path, rr.Mesh3D(**kwargs), static=True)
+
+    def _mesh_data(
+        self, meshid: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
+        """Return MuJoCo's OpenGL-ready mesh attributes as Rerun arrays.
+
+        MuJoCo stores positions, normals, and texture coordinates in separate
+        indexed streams. Normals and UVs are referenced per face corner, not
+        simply per shared position vertex. Exploding the mesh preserves hard
+        edges and textured assets exactly the way MuJoCo's renderer expects.
+        """
         m = self.model
-        va, vn = int(m.mesh_vertadr[meshid]), int(m.mesh_vertnum[meshid])
+        va = int(m.mesh_vertadr[meshid])
         fa, fn = int(m.mesh_faceadr[meshid]), int(m.mesh_facenum[meshid])
-        verts = np.asarray(m.mesh_vert[va : va + vn], dtype=np.float32)
-        faces = np.asarray(m.mesh_face[fa : fa + fn], dtype=np.uint32)
-        rr.log(
-            path,
-            rr.Mesh3D(
-                vertex_positions=verts,
-                triangle_indices=faces,
-                albedo_factor=rgba,
-            ),
-            static=True,
-        )
+        face_vert = np.asarray(m.mesh_face[fa : fa + fn], dtype=np.int64)
+
+        verts = np.asarray(m.mesh_vert[va + face_vert.reshape(-1)], dtype=np.float32)
+        faces = np.arange(fn * 3, dtype=np.uint32).reshape(fn, 3)
+
+        normals = None
+        na = int(m.mesh_normaladr[meshid])
+        if na != _NO_ID and m.mesh_facenormal.size:
+            face_normal = np.asarray(m.mesh_facenormal[fa : fa + fn], dtype=np.int64)
+            normals = np.asarray(m.mesh_normal[na + face_normal.reshape(-1)], dtype=np.float32)
+
+        texcoords = None
+        ta = int(m.mesh_texcoordadr[meshid])
+        if ta != _NO_ID and m.mesh_facetexcoord.size:
+            face_texcoord = np.asarray(m.mesh_facetexcoord[fa : fa + fn], dtype=np.int64)
+            texcoords = np.asarray(
+                m.mesh_texcoord[ta + face_texcoord.reshape(-1)],
+                dtype=np.float32,
+            )
+
+        return verts, faces, normals, texcoords
+
+    def _texture_data(self, texid: int) -> np.ndarray:
+        """Extract a MuJoCo texture as an image array for Rerun."""
+        m = self.model
+        start = int(m.tex_adr[texid])
+        width = int(m.tex_width[texid])
+        height = int(m.tex_height[texid])
+        channels = int(m.tex_nchannel[texid])
+        end = start + width * height * channels
+        return np.asarray(m.tex_data[start:end], dtype=np.uint8).reshape(height, width, channels)
 
     def _log_plane(self, path: str, size: np.ndarray, color: np.ndarray) -> None:
         # MuJoCo planes are infinite; size[:2] are half-extents (0 => unbounded).

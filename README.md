@@ -12,8 +12,8 @@ it translates an MJCF file into a Rerun kinematic tree of **`Transform3D`** + **
 
 - **Full geometry.** Every geom → the right Rerun archetype: meshes → `Mesh3D`,
   boxes → `Boxes3D`, spheres/ellipsoids → `Ellipsoids3D`, capsules → `Capsules3D`,
-  cylinders → `Cylinders3D`, ground planes → a sized quad. Colors resolve through
-  MuJoCo materials.
+  cylinders → `Cylinders3D`, ground planes → a sized quad. Mesh normals, UVs,
+  textures, and colors resolve through MuJoCo's compiled OpenGL-ready assets.
 - **A real kinematic tree.** The body hierarchy becomes the Rerun entity hierarchy,
   each body carrying a parent-relative transform — so articulation just propagates.
 - **Articulation (the stretch goal of #8634).** Publish joint positions over a
@@ -21,7 +21,8 @@ it translates an MJCF file into a Rerun kinematic tree of **`Transform3D`** + **
   - `keyframes` — smoothly interpolate the model's `<keyframe>` poses,
   - `sweep` — exercise every hinge/slide DOF (works for any model),
   - `simulate` — a passive physics rollout (drop & settle).
-- **Conventions handled.** MuJoCo is Z-up; quaternions are `wxyz` → Rerun `xyzw`.
+- **Conventions handled.** MuJoCo is Z-up; quaternions are `wxyz` → Rerun `xyzw`;
+  mesh vertices, normals, and texture coordinates follow MuJoCo/OpenGL indexing.
 
 ## Install
 
